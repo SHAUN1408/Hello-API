@@ -9,7 +9,7 @@ export async function GET() {
 
   response.cookies.set("token", "", {
     httpOnly: true,
-    sameSite: "lax",
+    sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
     path: "/",
     maxAge: 0,
     secure: process.env.NODE_ENV === "production",

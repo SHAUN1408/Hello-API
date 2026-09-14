@@ -1,69 +1,104 @@
 import corsHeaders from "@/lib/cors";
+import { getClientPromise } from "@/lib/mongodb";
 import { errorResponse } from "@/lib/utils";
+import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import { NextResponse } from "next/server";
 
 const JWT_SECRET = process.env.JWT_SECRET;
-const ADMIN_USER = process.env.ADMIN_USER || "admin@example.com";
-const ADMIN_PASS = process.env.ADMIN_PASS || "password123";
+const ADMIN_USER = process.env.ADMIN_USER;
+const ADMIN_PASS = process.env.ADMIN_PASS;
 
-// Handle CORS Preflight OPTIONS Request
-export async function OPTIONS() {
-  return NextResponse.json({}, { headers: corsHeaders });
+export function OPTIONS() {
+  return new NextResponse(null, {
+    status: 204,
+    headers: corsHeaders,
+  });
 }
 
-// Handle Login POST Request
 export async function POST(request: Request) {
   try {
     const { email, password } = await request.json();
 
     if (!email || !password) {
-      return NextResponse.json(
-        { message: "Missing email or password" },
-        { status: 400, headers: corsHeaders }
-      );
+      return errorResponse("Missing email or password", 400);
     }
 
     if (!JWT_SECRET) {
-      return NextResponse.json(
-        { message: "JWT secret is not configured" },
-        { status: 500, headers: corsHeaders }
-      );
+      return errorResponse("JWT secret is not configured", 500);
     }
 
-    // Authenticate credentials
-    if (email !== ADMIN_USER || password !== ADMIN_PASS) {
-      return NextResponse.json(
-        { message: "Invalid credentials" },
-        { status: 401, headers: corsHeaders }
+    let user;
+
+    if (email === ADMIN_USER && password === ADMIN_PASS) {
+      user = {
+        id: "-1",
+        _id: "-1",
+        email,
+        username: "admin",
+        role: "admin",
+      };
+    } else {
+      const client = await getClientPromise();
+      const db = client.db(process.env.DB_NAME);
+
+      const databaseUser = await db.collection("user").findOne({
+        $or: [
+          { email },
+          { username: email },
+        ],
+        status: "ACTIVE",
+      });
+
+      if (!databaseUser) {
+        return errorResponse("Invalid email or password", 401);
+      }
+
+      const passwordMatches = await bcrypt.compare(
+        password,
+        databaseUser.password,
       );
+
+      if (!passwordMatches) {
+        return errorResponse("Invalid email or password", 401);
+      }
+
+      user = {
+        id: databaseUser._id.toString(),
+        _id: databaseUser._id.toString(),
+        email: databaseUser.email,
+        username: databaseUser.username,
+        role: "user",
+      };
     }
 
-    // Generate JWT token
-    const token = jwt.sign({ email, role: "admin" }, JWT_SECRET, {
+    const token = jwt.sign(user, JWT_SECRET, {
       expiresIn: "1d",
     });
 
-    // Create success response
     const response = NextResponse.json(
-      { message: "Login successful", user: { email, role: "admin" } },
-      { status: 200, headers: corsHeaders }
+      {
+        message: "Login successful",
+        user,
+      },
+      {
+        status: 200,
+        headers: corsHeaders,
+      },
     );
 
-    // Set httpOnly cookie
     response.cookies.set("token", token, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
+      sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
       path: "/",
-      maxAge: 86400, // 1 day
+      maxAge: 60 * 60 * 24,
     });
 
     return response;
   } catch (error) {
-    return NextResponse.json(
-      { message: "Internal server error" },
-      { status: 500, headers: corsHeaders }
-    );
+    console.log("==> Login Exception");
+    console.log(error);
+    return errorResponse("Login Internal Error", 500);
   }
 }

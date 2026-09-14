@@ -1,13 +1,33 @@
-import clientPromise from "@/lib/mongodb";
-import { errorResponse, printExceptionLog, successResponse } from "@/lib/utils";
+import { recordItemAudit } from "@/lib/audit";
+import corsHeaders from "@/lib/cors";
+import { getClientPromise } from "@/lib/mongodb";
+import {
+  errorResponse,
+  printExceptionLog,
+  successResponse,
+} from "@/lib/utils";
+import { NextResponse } from "next/server";
+
+export function OPTIONS() {
+  return new NextResponse(null, {
+    status: 204,
+    headers: corsHeaders,
+  });
+}
 
 export async function GET(request) {
   try {
-    const client = await clientPromise;
+    const client = await getClientPromise();
     const db = client.db(process.env.DB_NAME);
-    // Filter out soft-deleted items
-    const itemList = await db.collection("item").find({ status: { $ne: "DELETED" } }).toArray();
-    return successResponse({ itemList }, 201);
+
+    const itemList = await db
+      .collection("item")
+      .find({ status: { $ne: "DELETED" } })
+      .toArray();
+
+    await recordItemAudit(db, request, "VIEW_ITEMS", null);
+
+    return successResponse({ itemList }, 200);
   } catch (error) {
     printExceptionLog("GET Items", error);
     return errorResponse("GET Item Internal Error", 500);
@@ -17,20 +37,33 @@ export async function GET(request) {
 export async function POST(request) {
   try {
     const data = await request.json();
-    const name = data.name;
-    const category = data.category;
-    const price = data.price;
-    const amount = data.amount;
+
+    if (!data.name || !data.category || !data.price || !data.amount) {
+      return errorResponse("Missing item data", 400);
+    }
 
     const client = await getClientPromise();
     const db = client.db(process.env.DB_NAME);
+
     const insertResult = await db.collection("item").insertOne({
-      name: name,
-      category: category,
-      price: price,
-      amount: amount,
-      status: "ACTIVE", // Automatically set ACTIVE status on creation
+      name: data.name,
+      category: data.category,
+      price: data.price,
+      amount: data.amount,
+      status: "ACTIVE",
     });
+
+    await recordItemAudit(
+      db,
+      request,
+      "CREATE_ITEM",
+      insertResult.insertedId.toString(),
+      {
+        name: data.name,
+        category: data.category,
+      },
+    );
+
     return successResponse(
       {
         id: insertResult.insertedId,
